@@ -243,12 +243,13 @@ func signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if signupReq.Message == "" {
-		internal.WriteLog("warn", "Provided request is not containing a message (but probably a CID). Please use @co2-storage/js-api v1.2.1 or higher.", "api")
-
-		signupReq.Message = signupReq.Cid
-		verifyingSignatureContractABI = config["verifying_cid_signature_contract_abi"]
-		verifyingSignatureContractAddress = config["verifying_cid_signature_contract_address"]
+	if msgErr := checkSignupMessage(signupReq.Message, signupReq.Account, time.Now()); msgErr != nil {
+		message := fmt.Sprintf("Invalid token request message. (%s)", msgErr.Error())
+		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
+		internal.WriteLog("info", message, "api")
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(jsonMessage))
+		return
 	}
 
 	defer r.Body.Close()

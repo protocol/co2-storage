@@ -181,7 +181,8 @@ export class FGStorage {
 
 		let signedTokenRequest
 		try {
-			signedTokenRequest = (await this.signMessage(`Filecoin Green token request made on ${(new Date()).toISOString()}`)).result
+			// the API only accepts a message naming the signing account and a current unix timestamp
+			signedTokenRequest = (await this.signMessage(`Filecoin Green token request for ${this.selectedAddress} at ${Math.floor(Date.now() / 1000)}`)).result
 		} catch (error) {
 			return new Promise((resolve, reject) => {
 				reject({
