@@ -19,6 +19,7 @@ require (
 	github.com/multiformats/go-multihash v0.2.1
 	github.com/rs/cors v1.8.3
 	github.com/sirupsen/logrus v1.9.0
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (

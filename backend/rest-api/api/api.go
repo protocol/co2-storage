@@ -1607,27 +1607,16 @@ func _runCliBacalhauJob(job string, parameters string, inputs string, container 
 		swarm = config["bacalhau_swarm"]
 	}
 
-	var cmd *exec.Cmd
 	var stdoutBuf, stderrBuf bytes.Buffer
 
-	switch job {
-	case "url-data":
-	case "url-dataset":
-		cmd = exec.Command("sh", "-c", fmt.Sprintf("bacalhau docker run %s --id-only --wait=false --ipfs-swarm-addrs=%s --input-urls=%s %s", parameters, swarm, inputs, container))
-	case "custom-docker-job-without-inputs":
-		cmd = exec.Command("sh", "-c", fmt.Sprintf("bacalhau docker run %s --id-only --wait=false --ipfs-swarm-addrs=%s %s -- %s", parameters, swarm, container, commands))
-	case "custom-docker-job-with-url-inputs":
-		cmd = exec.Command("sh", "-c", fmt.Sprintf("bacalhau docker run %s --id-only --wait=false --ipfs-swarm-addrs=%s --input-urls=%s %s -- %s", parameters, swarm, inputs, container, commands))
-	case "custom-docker-job-with-cid-inputs":
-		cmd = exec.Command("sh", "-c", fmt.Sprintf("bacalhau docker run %s --id-only --wait=false --ipfs-swarm-addrs=%s --inputs=%s %s -- %s", parameters, swarm, inputs, container, commands))
-	case "bacalhau wasm":
-		cmd = exec.Command("sh", "-c", fmt.Sprintf("bacalhau wasm run %s %s %s --id-only --wait=false --ipfs-swarm-addrs=%s -i=%s:/inputs", container, commands, parameters, swarm, inputs))
-	default:
-		message := fmt.Sprintf("Unknown job type %s", job)
+	args, argsErr := bacalhauRunArgs(job, parameters, inputs, container, commands, swarm)
+	if argsErr != nil {
+		message := fmt.Sprintf("Can not build bacalhau command. (%s)", argsErr.Error())
 		internal.WriteLog("error", message, "api")
 		jobUuidChan <- ""
 		return
 	}
+	cmd := exec.Command("bacalhau", args...)
 	cmd.Stdout = io.MultiWriter(os.Stdout, &stdoutBuf)
 	cmd.Stderr = io.MultiWriter(os.Stderr, &stderrBuf)
 
@@ -1656,6 +1645,7 @@ func _runCliBacalhauJob(job string, parameters string, inputs string, container 
 		message := fmt.Sprintf("cmd.Run() failed with %s", err)
 		internal.WriteLog("error", message, "api")
 		jobUuidChan <- ""
+		return
 	}
 	defer cmd.Process.Kill()
 
@@ -1676,6 +1666,15 @@ func _runCliBacalhauJob(job string, parameters string, inputs string, container 
 		message := fmt.Sprintf("Bacalhau job failed with %s", errStr)
 		internal.WriteLog("error", message, "api")
 		jobUuidChan <- ""
+		return
+	}
+
+	// the job id is passed back to the bacalhau CLI below, so only accept a well-formed id
+	if _, uuidErr := uuid.Parse(outStr); uuidErr != nil {
+		message := fmt.Sprintf("Bacalhau returned an invalid job id %q. (%s)", outStr, uuidErr.Error())
+		internal.WriteLog("error", message, "api")
+		jobUuidChan <- ""
+		return
 	}
 
 	jobUuidChan <- outStr
@@ -1697,17 +1696,9 @@ func _runCliBacalhauJob(job string, parameters string, inputs string, container 
 	for outStrL == "" && errStrL == "" && laps < maxLaps {
 		time.Sleep(sleepTime)
 
-		stdoutBuf.Reset()
-		stderrBuf.Reset()
-
-		//		stateCmd := fmt.Sprintf("bacalhau describe %s | yq -r '.Status.JobState.Nodes[] | .Shards.\"0\" | select(.State==(\"Completed\", \"Error\")) | .State'", outStr)
-		stateCmd := fmt.Sprintf("bacalhau describe %s | yq -r '.State | select(.State==(\"Completed\", \"Error\", \"Cancelled\")) | .State'", outStr)
-		internal.WriteLog("info", fmt.Sprintf("Bacalhau state cmd: %s", stateCmd), "bacalhau-cli-wrapper")
-		cmd = exec.Command("sh", "-c", stateCmd)
-		cmd.Stdout = io.MultiWriter(os.Stdout, &stdoutBuf)
-		cmd.Stderr = io.MultiWriter(os.Stderr, &stderrBuf)
-		err = cmd.Run()
-		if err != nil {
+		var state string
+		state, _, errStrL, err = describeBacalhauJob(outStr)
+		if err != nil || errStrL != "" {
 			// job ended
 			jobEndedResult := db.QueryRow(context.Background(), "select * from co2_storage_api.job_ended($1, $2::uuid, $3);",
 				account, token, id)
@@ -1719,48 +1710,10 @@ func _runCliBacalhauJob(job string, parameters string, inputs string, container 
 			}
 			return
 		}
-		outStrL, errStrL = strings.TrimSuffix(stdoutBuf.String(), "\n"), stderrBuf.String()
+		outStrL = state
 		internal.WriteLog("info", fmt.Sprintf("out: %s, err: %s", outStrL, errStrL), "bacalhau-cli-wrapper")
 
-		if errStrL != "" {
-			// job ended
-			jobEndedResult := db.QueryRow(context.Background(), "select * from co2_storage_api.job_ended($1, $2::uuid, $3);",
-				account, token, id)
-
-			var jobEndedResp JobEndedResp
-			if jobEndedRespErr := jobEndedResult.Scan(&jobEndedResp.Id, &jobEndedResp.Ended); jobEndedRespErr != nil {
-				message := fmt.Sprintf("Error occured whilst adding info about ended job. (%s)", jobEndedRespErr.Error())
-				internal.WriteLog("error", message, "api")
-			}
-			return
-		}
-
 		if outStrL == "Error" || outStrL == "Cancelled" {
-			stdoutBuf.Reset()
-			stderrBuf.Reset()
-
-			//			errorStatusCmd := fmt.Sprintf("bacalhau describe %s | yq -r '.Status.JobState.Nodes[] | .Shards.\"0\" | select(.State==(\"Error\")) | .Status'", outStr)
-			errorStatusCmd := fmt.Sprintf("bacalhau describe %s | yq -r '.State | select(.State==(\"Error\", \"Cancelled\")) | .State'", outStr)
-			internal.WriteLog("info", fmt.Sprintf("Bacalhau status cmd: %s", errorStatusCmd), "bacalhau-cli-wrapper")
-			cmd = exec.Command("sh", "-c", errorStatusCmd)
-			cmd.Stdout = io.MultiWriter(os.Stdout, &stdoutBuf)
-			cmd.Stderr = io.MultiWriter(os.Stderr, &stderrBuf)
-			err = cmd.Run()
-			if err != nil {
-				// job ended
-				jobEndedResult := db.QueryRow(context.Background(), "select * from co2_storage_api.job_ended($1, $2::uuid, $3);",
-					account, token, id)
-
-				var jobEndedResp JobEndedResp
-				if jobEndedRespErr := jobEndedResult.Scan(&jobEndedResp.Id, &jobEndedResp.Ended); jobEndedRespErr != nil {
-					message := fmt.Sprintf("Error occured whilst adding info about ended job. (%s)", jobEndedRespErr.Error())
-					internal.WriteLog("error", message, "api")
-				}
-				return
-			}
-			outStrL, errStrL = strings.TrimSuffix(stdoutBuf.String(), "\n"), stderrBuf.String()
-			internal.WriteLog("info", fmt.Sprintf("out: %s, err: %s", outStrL, errStrL), "bacalhau-cli-wrapper")
-
 			// write "Error" into job cid field
 			jobCidResult := db.QueryRow(context.Background(), "select * from co2_storage_api.job_cid($1, $2::uuid, $3, $4, $5);",
 				account, token, id, "Error", outStrL)
@@ -1786,18 +1739,9 @@ func _runCliBacalhauJob(job string, parameters string, inputs string, container 
 		laps++
 	}
 
-	stdoutBuf.Reset()
-	stderrBuf.Reset()
-	//		successCmd := fmt.Sprintf("bacalhau list --id-filter=%s --output=json | jq -r '.[0].Status.JobState.Nodes[] | .Shards.\"0\".PublishedResults | select(.CID) | .CID'", outStr)
-	//	successCmd := fmt.Sprintf("bacalhau describe %s | yq -r '.Status.JobState.Nodes[] | .Shards.\"0\".PublishedResults | select(.CID) | .CID'", outStr)
-	//	successCmd := fmt.Sprintf("bacalhau describe %s | yq -r '.State | .Shards[].Executions[].PublishedResults | select(.CID) | .CID'", outStr)
-	successCmd := fmt.Sprintf("bacalhau describe %s | yq -r '.State | .Executions[].PublishedResults | select(.CID) | .CID'", outStr)
-	internal.WriteLog("info", fmt.Sprintf("Bacalhau retrive job CID cmd: %s", successCmd), "bacalhau-cli-wrapper")
-	cmd = exec.Command("sh", "-c", successCmd)
-	cmd.Stdout = io.MultiWriter(os.Stdout, &stdoutBuf)
-	cmd.Stderr = io.MultiWriter(os.Stderr, &stderrBuf)
-	err = cmd.Run()
-	if err != nil {
+	var cids []string
+	_, cids, errStrL, err = describeBacalhauJob(outStr)
+	if err != nil || errStrL != "" {
 		// job ended
 		jobEndedResult := db.QueryRow(context.Background(), "select * from co2_storage_api.job_ended($1, $2::uuid, $3);",
 			account, token, id)
@@ -1809,21 +1753,8 @@ func _runCliBacalhauJob(job string, parameters string, inputs string, container 
 		}
 		return
 	}
-	outStrL, errStrL = strings.TrimSuffix(stdoutBuf.String(), "\n"), stderrBuf.String()
+	outStrL = strings.Join(cids, "\n")
 	internal.WriteLog("info", fmt.Sprintf("out: %s, err: %s", outStrL, errStrL), "bacalhau-cli-wrapper")
-
-	if errStrL != "" {
-		// job ended
-		jobEndedResult := db.QueryRow(context.Background(), "select * from co2_storage_api.job_ended($1, $2::uuid, $3);",
-			account, token, id)
-
-		var jobEndedResp JobEndedResp
-		if jobEndedRespErr := jobEndedResult.Scan(&jobEndedResp.Id, &jobEndedResp.Ended); jobEndedRespErr != nil {
-			message := fmt.Sprintf("Error occured whilst adding info about ended job. (%s)", jobEndedRespErr.Error())
-			internal.WriteLog("error", message, "api")
-		}
-		return
-	}
 
 	// job cid
 	jobCidResult := db.QueryRow(context.Background(), "select * from co2_storage_api.job_cid($1, $2::uuid, $3, $4, $5);",
