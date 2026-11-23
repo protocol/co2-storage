@@ -5,6 +5,47 @@ export class FGHelpers {
 		this.commonHelpers = new CommonHelpers()
     }
 
+	async signupChallenge(host, account, action) {
+		const challengeUri = `${host}/co2-storage/api/v1/signup-challenge`
+		const challengeMethod = 'POST'
+		const challengeHeaders = {
+			'Accept': 'application/json',
+			'Content-Type': 'application/json'
+		}
+		const challengeResponseType = null
+		const challengeData = {account: account, action: action}
+
+		let challengeResponse
+
+		try {
+			challengeResponse = await this.commonHelpers.rest(challengeUri, challengeMethod,
+				challengeHeaders, challengeResponseType, challengeData)
+
+			if(challengeResponse.status > 299) {
+				return new Promise((resolve, reject) => {
+					reject({
+						error: challengeResponse,
+						result: null
+					})
+				})
+			}
+		} catch (error) {
+			return new Promise((resolve, reject) => {
+				reject({
+					error: error,
+					result: null
+				})
+			})
+		}
+
+		return new Promise((resolve, reject) => {
+			resolve({
+				error: null,
+				result: challengeResponse
+			})
+		})
+	}
+
 	async signup(host, signedTokenRequest, refresh) {
 		if(!signedTokenRequest)
 			return new Promise((resolve, reject) => {

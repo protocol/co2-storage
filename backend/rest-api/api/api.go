@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,8 +18,6 @@ import (
 	"time"
 
 	"github.com/adgsm/co2-storage-rest-api/internal"
-	"github.com/chenzhijie/go-web3"
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
@@ -45,8 +42,6 @@ var rcerr error
 var confsPath = "configs/configs"
 var db *pgxpool.Pool
 var rpcProvider string
-var verifyingSignatureContractABI string
-var verifyingSignatureContractAddress string
 var sh *shell.HttpApi
 var shErr error
 
@@ -126,7 +121,9 @@ func allowAllOrigins(r *http.Request, origin string) bool {
 
 func initRoutes(r *mux.Router) {
 	// signup for access token
-	r.HandleFunc("/signup", signup).Methods(http.MethodPost)
+	signups := signupHandler{store: pgSignupStore{}, verify: contractSignatureVerifier}
+	r.HandleFunc("/signup-challenge", signups.challenge).Methods(http.MethodPost)
+	r.HandleFunc("/signup", signups.signup).Methods(http.MethodPost)
 
 	// authenticate
 	r.HandleFunc("/authenticate", authenticate).Methods(http.MethodGet)
@@ -195,185 +192,6 @@ func initRoutes(r *mux.Router) {
 	// search pipelines
 	r.HandleFunc("/search-pipelines", searchPipelines).Methods(http.MethodGet)
 	r.HandleFunc("/search-pipelines?phrases={phrases}&protocol={protocol}&version={version}&name={name}&description={description}&cid={cid}&creator={creator}&created_from={created_from}&created_to={created_to}&offset={offset}&limit={limit}&sort_by={sort_by}&sort_dir={sort_dir}", searchPipelines).Methods(http.MethodGet)
-}
-
-func signup(w http.ResponseWriter, r *http.Request) {
-	// declare request type
-	type SignupReq struct {
-		Account           string `json:"account"`
-		ChainId           int    `json:"chainId"`
-		Cid               string `json:"cid"`
-		Message           string `json:"message"`
-		Method            string `json:"method"`
-		Signature         string `json:"signature"`
-		R                 string `json:"r"`
-		S                 string `json:"s"`
-		V                 int    `json:"v"`
-		VerifyingContract string `json:"verifyingContract"`
-		Refresh           bool   `json:"refresh"`
-	}
-
-	// declare response type
-	type SignupResp struct {
-		Account  internal.NullString `json:"account"`
-		SignedUp bool                `json:"signedup"`
-		Token    internal.NullString `json:"token"`
-		Validity time.Time           `json:"validity"`
-	}
-
-	verifyingSignatureContractABI = config["verifying_message_signature_contract_abi"]
-	verifyingSignatureContractAddress = config["verifying_message_signature_contract_address"]
-
-	// set defalt response content type
-	w.Header().Set("Content-Type", "application/json")
-
-	// collect request parameters
-	var signupReq SignupReq
-
-	decoder := json.NewDecoder(r.Body)
-	decoderErr := decoder.Decode(&signupReq)
-
-	if decoderErr != nil {
-		b, _ := io.ReadAll(r.Body)
-		message := fmt.Sprintf("Decoding %s as JSON failed. (%s)", string(b), decoderErr.Error())
-		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
-		internal.WriteLog("info", message, "api")
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(jsonMessage))
-		return
-	}
-
-	if msgErr := checkSignupMessage(signupReq.Message, signupReq.Account, time.Now()); msgErr != nil {
-		message := fmt.Sprintf("Invalid token request message. (%s)", msgErr.Error())
-		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
-		internal.WriteLog("info", message, "api")
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(jsonMessage))
-		return
-	}
-
-	defer r.Body.Close()
-
-	web3, web3ERrr := web3.NewWeb3(rpcProvider)
-	if web3ERrr != nil {
-		message := fmt.Sprintf("Can not connect to RPC provider %s. (%s)", rpcProvider, web3ERrr.Error())
-		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
-		internal.WriteLog("error", message, "api")
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(jsonMessage))
-		return
-	}
-
-	web3.Eth.SetChainId(1)
-	web3Contract, web3ContractERrr := web3.Eth.NewContract(verifyingSignatureContractABI, verifyingSignatureContractAddress)
-	if web3ContractERrr != nil {
-		message := fmt.Sprintf("Can not attach to the contract %s. (%s)", verifyingSignatureContractAddress, web3ContractERrr.Error())
-		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
-		internal.WriteLog("error", message, "api")
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(jsonMessage))
-		return
-	}
-
-	var web3ContractCallParams []interface{}
-	addr, addrErr := common.NewMixedcaseAddressFromString(signupReq.Account)
-	if addrErr != nil {
-		message := fmt.Sprintf("Can not create address from %s. (%s)", signupReq.Account, addrErr.Error())
-		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
-		internal.WriteLog("error", message, "api")
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(jsonMessage))
-		return
-	}
-
-	bR := [32]byte{}
-	bRh, bRhErr := hex.DecodeString(signupReq.R[2:])
-	if bRhErr != nil {
-		message := fmt.Sprintf("Can not decode string %s to hex. (%s)", signupReq.R[2:], bRhErr.Error())
-		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
-		internal.WriteLog("error", message, "api")
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(jsonMessage))
-		return
-	}
-	copy(bR[:], bRh)
-
-	bS := [32]byte{}
-	bSh, bShErr := hex.DecodeString(signupReq.S[2:])
-	if bShErr != nil {
-		message := fmt.Sprintf("Can not decode string %s to hex. (%s)", signupReq.S[2:], bShErr.Error())
-		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
-		internal.WriteLog("error", message, "api")
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(jsonMessage))
-		return
-	}
-	copy(bS[:], bSh)
-
-	web3ContractCallParams = append(web3ContractCallParams, addr.Address(), signupReq.Message, uint8(signupReq.V), bR, bS)
-
-	message := fmt.Sprintf("Account: %s, Message/Cid: %s, V: %d, R: %s, S: %s",
-		addr.Address().String(), signupReq.Message, signupReq.V, signupReq.R, signupReq.S)
-	internal.WriteLog("info", message, "api")
-
-	web3ContractCall, web3ContractCallERrr := web3Contract.Call("verifySignature", web3ContractCallParams...)
-	if web3ContractCallERrr != nil {
-		message := fmt.Sprintf("Can not verify signature. (%s)", web3ContractCallERrr.Error())
-		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
-		internal.WriteLog("error", message, "api")
-		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte(jsonMessage))
-		return
-	}
-
-	if _, ok := web3ContractCall.(bool); !ok {
-		message := fmt.Sprintf("Verifying response is not a boolean. (%v)", web3ContractCall)
-		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
-		internal.WriteLog("error", message, "api")
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(jsonMessage))
-		return
-	}
-
-	verified := web3ContractCall.(bool)
-
-	if !verified {
-		message := "Signature verification failed"
-		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
-		internal.WriteLog("error", message, "api")
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte(jsonMessage))
-		return
-	}
-
-	// try to signup for an access token
-	signupResult := db.QueryRow(context.Background(), "select * from co2_storage_api.signup($1, $2);",
-		signupReq.Account, signupReq.Refresh)
-
-	var signupResp SignupResp
-	if signupRespErr := signupResult.Scan(&signupResp.Account, &signupResp.SignedUp, &signupResp.Token, &signupResp.Validity); signupRespErr != nil {
-		message := fmt.Sprintf("Error occured whilst generating access token (signup process) in a database. (%s)", signupRespErr.Error())
-		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
-		internal.WriteLog("error", message, "api")
-		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte(jsonMessage))
-		return
-	}
-
-	// send response
-	signupRespJson, errJson := json.Marshal(signupResp)
-	if errJson != nil {
-		message := "Cannot marshal the database response for generating access token (signup process)."
-		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
-		internal.WriteLog("error", message, "api")
-		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte(jsonMessage))
-		return
-	}
-
-	// response writter
-	w.WriteHeader(http.StatusOK)
-	w.Write(signupRespJson)
 }
 
 func _getTokenFromCookieOrHeader(w http.ResponseWriter, r *http.Request) uuid.UUID {
