@@ -2,6 +2,7 @@ package api
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -27,29 +28,185 @@ func TestSplitArgsKeepsShellSyntaxLiteral(t *testing.T) {
 	}
 }
 
-func TestBacalhauRunArgs(t *testing.T) {
-	got, err := bacalhauRunArgs("custom-docker-job-with-cid-inputs", "-o out:/outputs", "QmA,QmB",
-		"ubuntu", `sh -c "ls; $(id)"`, "/ip4/127.0.0.1/tcp/4001")
-	want := []string{"docker", "run", "-o", "out:/outputs", "--id-only", "--wait=false",
-		"--ipfs-swarm-addrs=/ip4/127.0.0.1/tcp/4001", "--inputs=QmA,QmB", "ubuntu", "--", "sh", "-c", "ls; $(id)"}
+const (
+	testCID  = "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG"
+	testCID2 = "QmT78zSuBmuS4z925WZfrqQ1qHaJ56DQaTfyMUF7F8ff5o"
+	testSwm  = "/ip4/127.0.0.1/tcp/4001"
+)
+
+func TestBacalhauRunArgsNormalDockerJob(t *testing.T) {
+	flags := []string{"--cpu=1", "--memory=2Gb", "--id-only", "--wait=false", "--ipfs-swarm-addrs=" + testSwm}
+	cases := []struct {
+		job, inputs string
+		want        []string
+	}{
+		{"custom-docker-job-without-inputs", "", nil},
+		{"custom-docker-job-with-url-inputs", "https://example.com/a",
+			[]string{"--input-urls=https://example.com/a"}},
+		{"custom-docker-job-with-cid-inputs", testCID + "," + testCID2,
+			[]string{"--inputs=" + testCID + "," + testCID2}},
+	}
+	for _, c := range cases {
+		got, err := bacalhauRunArgs(c.job, "--cpu 1 --memory=2Gb", c.inputs, "ghcr.io/acme/app:1.2",
+			`sh -c "ls; $(id)"`, testSwm)
+		want := append(append([]string{"docker", "run"}, c.want...), flags...)
+		want = append(want, "ghcr.io/acme/app:1.2", "--", "sh", "-c", "ls; $(id)")
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %q, %v; want %q", c.job, got, err, want)
+		}
+	}
+	got, err := bacalhauRunArgs("url-dataset", "", "https://example.com/a", "ubuntu", "", testSwm)
+	want := []string{"docker", "run", "--input-urls=https://example.com/a", "--id-only", "--wait=false",
+		"--ipfs-swarm-addrs=" + testSwm, "ubuntu"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("url-dataset: got %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestBacalhauRunArgsNormalWasmJob(t *testing.T) {
+	got, err := bacalhauRunArgs("bacalhau wasm", "--timeout=60", testCID2, testCID, "main -x", "s")
+	want := []string{"wasm", "run", "--timeout=60", "--id-only", "--wait=false", "--ipfs-swarm-addrs=s",
+		"-i=" + testCID2 + ":/inputs", testCID, "--", "main", "-x"}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q, %v; want %q", got, err, want)
 	}
-
-	got, err = bacalhauRunArgs("bacalhau wasm", "", "QmA", "QmWasm", "main", "s")
-	want = []string{"wasm", "run", "QmWasm", "main", "--id-only", "--wait=false", "--ipfs-swarm-addrs=s", "-i=QmA:/inputs"}
+	got, err = bacalhauRunArgs("bacalhau wasm", "", "", testCID, "", "s")
+	want = []string{"wasm", "run", "--id-only", "--wait=false", "--ipfs-swarm-addrs=s", testCID, "--"}
 	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %q, %v; want %q", got, err, want)
+		t.Fatalf("no inputs: got %q, %v; want %q", got, err, want)
 	}
+	for _, mod := range []string{"ubuntu", "", testCID + " -x"} {
+		if _, err := bacalhauRunArgs("bacalhau wasm", "", "", mod, "", "s"); err == nil {
+			t.Errorf("wasm module %q accepted; want error", mod)
+		}
+	}
+	if _, err := bacalhauRunArgs("bacalhau wasm", "", testCID+","+testCID2, testCID, "", "s"); err == nil {
+		t.Error("two wasm inputs accepted; want error")
+	}
+}
 
-	for _, job := range []string{"url-data", "unknown", ""} {
-		if _, err := bacalhauRunArgs(job, "", "", "ubuntu", "", ""); err == nil {
-			t.Errorf("job type %q accepted; want error", job)
+func TestBacalhauRunArgsRejectsUnsupportedOption(t *testing.T) {
+	for _, p := range []string{"--network=full", "--privileged", "-v", "x", "--cpu", "--cpu=1 --cpu=2",
+		"--cpu 1 --cpu=2", "--cpu=1;id", "--memory=1PB", "--gpu=100", "--timeout=-1", "--cpu --memory"} {
+		if _, err := bacalhauRunArgs("custom-docker-job-without-inputs", p, "", "ubuntu", "", testSwm); err == nil {
+			t.Errorf("parameters %q accepted; want error", p)
+		}
+	}
+	got, err := bacalhauRunArgs("custom-docker-job-without-inputs", "  ", "", "ubuntu", "", testSwm)
+	if err != nil || got[2] != "--id-only" {
+		t.Errorf("empty parameters: got %q, %v", got, err)
+	}
+	got, err = bacalhauRunArgs("custom-docker-job-without-inputs", "--gpu 1 --timeout 30 --cpu=500m", "", "ubuntu", "", testSwm)
+	if err != nil || !reflect.DeepEqual(got[2:5], []string{"--gpu=1", "--timeout=30", "--cpu=500m"}) {
+		t.Errorf("canonical options: got %q, %v", got, err)
+	}
+}
+
+func TestBacalhauRunArgsRejectsMalformedImageRef(t *testing.T) {
+	for _, img := range []string{"ubuntu --entrypoint sh", "-v", "ubuntu;rm", "", "a b", "UPPER/x",
+		strings.Repeat("a", 300), "-ubuntu", "ubuntu\n-v", "a@sha256:abc"} {
+		if _, err := bacalhauRunArgs("custom-docker-job-without-inputs", "", "", img, "", testSwm); err == nil {
+			t.Errorf("image %q accepted; want error", img)
+		}
+	}
+	for _, img := range []string{"ubuntu", "ubuntu:22.04", "localhost:5000/team/app_x.y-z:v1",
+		"ghcr.io/acme/app@sha256:" + strings.Repeat("a", 64)} {
+		if _, err := bacalhauRunArgs("custom-docker-job-without-inputs", "", "", img, "", testSwm); err != nil {
+			t.Errorf("image %q rejected: %v", img, err)
 		}
 	}
 	if _, err := bacalhauRunArgs("custom-docker-job-without-inputs", "", "", "ubuntu", `echo "a`, ""); err == nil {
 		t.Error("unbalanced quote in commands accepted; want error")
 	}
+	for _, job := range []string{"url-data", "unknown", ""} {
+		if _, err := bacalhauRunArgs(job, "", "", "ubuntu", "", ""); err == nil {
+			t.Errorf("job type %q accepted; want error", job)
+		}
+	}
+}
+
+func TestValidateInputsAndSwarmRejectMalformed(t *testing.T) {
+	for _, in := range []string{"ftp://example.com/a", "https://", "example.com", "https://a.com/x y",
+		"https://a.com/a,https://b.com", "javascript:alert(1)", ""} {
+		if validateInputs("custom-docker-job-with-url-inputs", []string{in}) == nil {
+			t.Errorf("url input %q accepted; want error", in)
+		}
+	}
+	for _, in := range []string{"not-a-cid", "", testCID + ";id", "../x"} {
+		if validateInputs("custom-docker-job-with-cid-inputs", []string{in}) == nil {
+			t.Errorf("cid input %q accepted; want error", in)
+		}
+		if validateInputs("bacalhau wasm", []string{in}) == nil {
+			t.Errorf("wasm input %q accepted; want error", in)
+		}
+	}
+	for _, a := range []string{"x", "", "/ip4/1.2.3/tcp/1", "/ip4/127.0.0.1/tcp/4001;id"} {
+		if validateSwarm([]string{a}) == nil {
+			t.Errorf("swarm %q accepted; want error", a)
+		}
+	}
+	if validateInputs("custom-docker-job-with-url-inputs", []string{"https://example.com/a?b=c"}) != nil ||
+		validateInputs("custom-docker-job-with-cid-inputs", []string{testCID}) != nil ||
+		validateInputs("custom-docker-job-without-inputs", nil) != nil ||
+		validateSwarm([]string{testSwm}) != nil || validateSwarm(nil) != nil {
+		t.Error("valid inputs or swarm rejected")
+	}
+}
+
+func TestBacalhauRunArgsCommandTokensOnlyAfterDashDash(t *testing.T) {
+	for _, job := range []string{"custom-docker-job-without-inputs", "bacalhau wasm"} {
+		img := "ubuntu"
+		if job == "bacalhau wasm" {
+			img = testCID
+		}
+		got, err := bacalhauRunArgs(job, "--cpu=1", "", img, "--network=full --privileged", testSwm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dd := indexOf(got, "--")
+		if dd < 0 || !reflect.DeepEqual(got[dd+1:], []string{"--network=full", "--privileged"}) ||
+			indexOf(got[:dd], "--network=full") >= 0 || indexOf(got[:dd], "--privileged") >= 0 {
+			t.Errorf("%s: command tokens misplaced in %q", job, got)
+		}
+	}
+}
+
+func TestBacalhauRunArgsNoRunnerFlagAfterImage(t *testing.T) {
+	jobs := map[string]string{"custom-docker-job-without-inputs": "", "custom-docker-job-with-url-inputs": "https://example.com/a",
+		"custom-docker-job-with-cid-inputs": testCID, "url-dataset": "https://example.com/a", "bacalhau wasm": testCID2}
+	for job, in := range jobs {
+		img := "ubuntu"
+		if job == "bacalhau wasm" {
+			img = testCID
+		}
+		got, err := bacalhauRunArgs(job, "--cpu=1 --gpu=1", in, img, "run --id-only -i=x", testSwm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := indexOf(got, img)
+		for _, a := range got[i+1:] {
+			if a != "--" && !strings.HasPrefix(a, "run") && a != "--id-only" && a != "-i=x" {
+				t.Errorf("%s: unexpected arg %q after image in %q", job, a, got)
+			}
+		}
+		if strings.Contains(strings.Join(got[i+1:], " "), "--wait") || strings.Contains(strings.Join(got[i+1:], " "), "swarm") ||
+			strings.Contains(strings.Join(got[i+1:], " "), "--cpu") || strings.Contains(strings.Join(got[i+1:], " "), "--inputs") ||
+			strings.Contains(strings.Join(got[i+1:], " "), "input-urls") {
+			t.Errorf("%s: runner flag after image in %q", job, got)
+		}
+		if job != "url-dataset" && (indexOf(got[:i], "--id-only") < 0 || got[i+1] != "--") {
+			t.Errorf("%s: --id-only not before image or -- missing in %q", job, got)
+		}
+	}
+}
+
+func indexOf(s []string, v string) int {
+	for i, x := range s {
+		if x == v {
+			return i
+		}
+	}
+	return -1
 }
 
 func TestParseBacalhauDescribe(t *testing.T) {

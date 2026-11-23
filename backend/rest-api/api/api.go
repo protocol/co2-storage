@@ -1357,6 +1357,13 @@ func listDataChains(w http.ResponseWriter, r *http.Request) {
 	w.Write(respListJson)
 }
 
+// runBacalhauJob handles POST /run-bacalhau-job. After authentication it
+// validates the job type, inputs (URLs or CIDs), swarm multiaddrs, the single
+// container image or WASM module CID, the allowlisted options and the command
+// string, and answers 400 with a JSON {"message":...} on the first violation,
+// before any job row is created. Valid requests start the bacalhau CLI
+// without a shell (see bacalhauRunArgs). Malformed JSON gets 400 without the
+// body being logged or echoed. The server configured bacalhau_swarm is trusted.
 func runBacalhauJob(w http.ResponseWriter, r *http.Request) {
 	// declare auth response type
 	type AuthResp struct {
@@ -1413,12 +1420,12 @@ func runBacalhauJob(w http.ResponseWriter, r *http.Request) {
 	decoderErr := decoder.Decode(&req)
 
 	if decoderErr != nil {
-		b, _ := io.ReadAll(r.Body)
-		message := fmt.Sprintf("Decoding %s as JSON failed.", string(b))
-		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
+		// do not log or echo the raw body
+		message := "Request body is not valid JSON."
+		jsonMessage, _ := json.Marshal(map[string]string{"message": message})
 		internal.WriteLog("info", message, "api")
-		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte(jsonMessage))
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write(jsonMessage)
 		return
 	}
 	defer r.Body.Close()
@@ -1477,38 +1484,29 @@ func runBacalhauJob(w http.ResponseWriter, r *http.Request) {
 
 	job := req.Type
 	inputs := req.Inputs
-	rp := strings.NewReplacer(" ", "", ";", "")
-
 	jobContainer := req.Container
 	commands := req.Commands
 	jobParameters := req.Parameters
 	swarm := req.Swarm
 
-	for i, arg := range inputs {
-		inputs[i] = rp.Replace(arg)
-	}
 	inputsStr := strings.Join(inputs, ",")
+	swarmStr := strings.Join(append(append([]string{}, swarm...), strings.Split(config["bacalhau_swarm"], ",")...), ",")
 
-	for _, arg := range inputs {
-		internal.WriteLog("info", fmt.Sprintf("arg %s", arg), "bacalhau-cli-wrapper")
+	// validate user supplied values; the server configured swarm stays trusted
+	validationErr := validateInputs(job, inputs)
+	if validationErr == nil {
+		validationErr = validateSwarm(swarm)
 	}
-
-	for i, arg := range swarm {
-		swarm[i] = rp.Replace(arg)
+	if validationErr == nil {
+		_, validationErr = bacalhauRunArgs(job, jobParameters, inputsStr, jobContainer, commands, swarmStr)
 	}
-
-	configSwarmStr := config["bacalhau_swarm"]
-	configSwarm := strings.Split(configSwarmStr, ",")
-	for i, arg := range configSwarm {
-		configSwarm[i] = rp.Replace(arg)
-	}
-
-	swarm = append(swarm, configSwarm...)
-
-	swarmStr := strings.Join(swarm, ",")
-
-	for _, arg := range swarm {
-		internal.WriteLog("info", fmt.Sprintf("arg %s", arg), "bacalhau-cli-wrapper")
+	if validationErr != nil {
+		message := validationErr.Error()
+		jsonMessage, _ := json.Marshal(map[string]string{"message": message})
+		internal.WriteLog("info", message, "api")
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write(jsonMessage)
+		return
 	}
 
 	// add a job
