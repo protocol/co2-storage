@@ -205,19 +205,16 @@ func _getTokenFromCookieOrHeader(w http.ResponseWriter, r *http.Request) uuid.UU
 	var tokenErr error
 
 	// check for auth token in cookie
-	internal.WriteLog("info", "Request without token provided. Checking for token in cookies and headers.", "api")
+	writeLog("info", "Request without token provided. Checking for token in cookies and headers.", "api")
 
-	// Loop over header names
-	for name, values := range r.Header {
-		// Loop over all values for the name.
-		for _, value := range values {
-			internal.WriteLog("info", fmt.Sprintf("%s: '%s'.", name, value), "api")
-		}
+	// log header names only: values can carry the authorization token or cookies
+	for name := range r.Header {
+		writeLog("info", fmt.Sprintf("Request header: %s.", name), "api")
 	}
 
 	// read headers
 	authHeader := r.Header.Get(config["authorization_header_name"])
-	internal.WriteLog("info", fmt.Sprintf("Reading %s header: '%s'.", config["authorization_header_name"], authHeader), "api")
+	writeLog("info", fmt.Sprintf("Reading %s header.", config["authorization_header_name"]), "api")
 
 	// check if we authorization header is provided
 	if authHeader != "" {
@@ -225,17 +222,17 @@ func _getTokenFromCookieOrHeader(w http.ResponseWriter, r *http.Request) uuid.UU
 		token, tokenErr = base64.StdEncoding.DecodeString(authHeader)
 		// if there is no error whilst decoding token value from header use it
 		if tokenErr == nil {
-			internal.WriteLog("info", fmt.Sprintf("Header contained authorization token: '%s'.", string(token[:])), "api")
+			writeLog("info", "Header contained an authorization token.", "api")
 			// grab UUID from bytes
 			tokenUUID, tokenUUIDErr := uuid.Parse(string(token[:]))
 			if tokenUUIDErr == nil {
-				internal.WriteLog("info", fmt.Sprintf("Header contained authorization token (UUID): '%s'.", tokenUUID.String()), "api")
+				writeLog("info", "Header authorization token is a valid UUID.", "api")
 				return tokenUUID
 			} else {
-				internal.WriteLog("error", tokenUUIDErr.Error(), "api")
+				writeLog("error", "Header authorization token is not a UUID.", "api")
 			}
 		} else {
-			internal.WriteLog("error", tokenErr.Error(), "api")
+			writeLog("error", "Header authorization token is not valid base64.", "api")
 		}
 	}
 
@@ -244,19 +241,19 @@ func _getTokenFromCookieOrHeader(w http.ResponseWriter, r *http.Request) uuid.UU
 
 	// report error if cookie is not existing
 	if cookieErr != nil {
-		internal.WriteLog("error", "Authentication cookie not found.", "api")
+		writeLog("error", "Authentication cookie not found.", "api")
 		w.WriteHeader(http.StatusBadRequest)
 		w.Write([]byte(`{"message": "Authentication token not found."}`))
 		return uuid.Nil
 	}
 
 	// read cookie value
-	internal.WriteLog("info", fmt.Sprintf("Reading value %s for cookie %s.", cookie.Value, cookie.Name), "api")
+	writeLog("info", fmt.Sprintf("Reading cookie %s.", cookie.Name), "api")
 	cookieValue, cookieValueErr := base64.StdEncoding.DecodeString(cookie.Value)
 
 	// report error if we cannot read cookie value
 	if cookieValueErr != nil {
-		internal.WriteLog("error", "Authentication cookie is invalid.", "api")
+		writeLog("error", "Authentication cookie is invalid.", "api")
 		w.WriteHeader(http.StatusBadRequest)
 		w.Write([]byte(`{"message": "Authentication token not found."}`))
 		return uuid.Nil
@@ -267,7 +264,7 @@ func _getTokenFromCookieOrHeader(w http.ResponseWriter, r *http.Request) uuid.UU
 
 	// report error if cookie value has wrong structure
 	if unmarshalErr != nil {
-		internal.WriteLog("error", "Authentication cookie value has wrong structure.", "api")
+		writeLog("error", "Authentication cookie value has wrong structure.", "api")
 		w.WriteHeader(http.StatusBadRequest)
 		w.Write([]byte(`{"message": "Authentication token not found."}`))
 		return uuid.Nil
@@ -295,7 +292,7 @@ func _prepareTokenCookie(token uuid.UUID, validity time.Time,
 	authCookie.Validity = validity
 	authCookieJson, authCookieJsonErr := json.Marshal(authCookie)
 	if authCookieJsonErr != nil {
-		message := fmt.Sprintf("Cannot marshal authentication cookie for token %s.", token)
+		message := fmt.Sprintf("Cannot marshal authentication cookie.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("error", message, "api")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -381,12 +378,12 @@ func authenticate(w http.ResponseWriter, r *http.Request) {
 		token = tokenUUID.String()
 	}
 
-	internal.WriteLog("info", fmt.Sprintf("Trying to authenticate with token %s.", token), "api")
+	internal.WriteLog("info", fmt.Sprintf("Trying to authenticate."), "api")
 
 	// check if token is valid uuid
 	uuidToken, uuidErr := uuid.Parse(token)
 	if uuidErr != nil {
-		message := fmt.Sprintf("Authentication token %s is invalid UUID.", token)
+		message := fmt.Sprintf("Authentication token is invalid UUID.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("info", message, "api")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -403,7 +400,7 @@ func authenticate(w http.ResponseWriter, r *http.Request) {
 	// scan response for token and its validity time
 	authenticateErr := authenticateResult.Scan(&resp.Account, &resp.Name, &resp.DefaultDataLicense, &resp.Authenticated, &resp.Token, &resp.Validity)
 	if authenticateErr != nil {
-		message := fmt.Sprintf("Invalid authentication response for token %s.", token)
+		message := fmt.Sprintf("Invalid authentication response.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("error", message, "api")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -411,11 +408,11 @@ func authenticate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	internal.WriteLog("info", fmt.Sprintf("Token %s for user %s is authenticated? %t.", resp.Token, resp.Account.String, resp.Authenticated), "api")
+	internal.WriteLog("info", fmt.Sprintf("User %s is authenticated? %t.", resp.Account.String, resp.Authenticated), "api")
 
 	// Send error response if not authenticated
 	if !resp.Authenticated {
-		message := fmt.Sprintf("Invalid authentication token %s.", token)
+		message := fmt.Sprintf("Invalid authentication token.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("info", message, "api")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -426,7 +423,7 @@ func authenticate(w http.ResponseWriter, r *http.Request) {
 	// send token and its validity
 	authJson, errJson := json.Marshal(resp)
 	if errJson != nil {
-		message := fmt.Sprintf("Cannot marshal the database response for token %s.", token)
+		message := fmt.Sprintf("Cannot marshal the database response.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("error", message, "api")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -598,7 +595,7 @@ func estuaryKey(w http.ResponseWriter, r *http.Request) {
 	// check if token is valid uuid
 	uuidToken, uuidErr := uuid.Parse(token)
 	if uuidErr != nil {
-		message := fmt.Sprintf("Authentication token %s is invalid UUID.", token)
+		message := fmt.Sprintf("Authentication token is invalid UUID.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("info", message, "api")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -617,7 +614,7 @@ func estuaryKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	internal.WriteLog("info", fmt.Sprintf("Trying to find Estuary key for account %s authenticated with token %s.", account, token), "api")
+	internal.WriteLog("info", fmt.Sprintf("Trying to find Estuary key for account %s.", account), "api")
 
 	// search a key
 	row := db.QueryRow(context.Background(), "select * from co2_storage_api.estuary_key($1, $2::uuid);",
@@ -754,7 +751,7 @@ func removeEstuaryKey(w http.ResponseWriter, r *http.Request) {
 	// check if token is valid uuid
 	uuidToken, uuidErr := uuid.Parse(token)
 	if uuidErr != nil {
-		message := fmt.Sprintf("Authentication token %s is invalid UUID.", token)
+		message := fmt.Sprintf("Authentication token is invalid UUID.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("info", message, "api")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -773,7 +770,7 @@ func removeEstuaryKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	internal.WriteLog("info", fmt.Sprintf("Trying to remove Estuary key for account %s authenticated with token %s.", account, token), "api")
+	internal.WriteLog("info", fmt.Sprintf("Trying to remove Estuary key for account %s.", account), "api")
 
 	// search a key
 	row := db.QueryRow(context.Background(), "select * from co2_storage_api.remove_estuary_key($1, $2::uuid);",
@@ -1044,7 +1041,7 @@ func removeUpdatedContent(w http.ResponseWriter, r *http.Request) {
 	// check if token is valid uuid
 	uuidToken, uuidErr := uuid.Parse(token)
 	if uuidErr != nil {
-		message := fmt.Sprintf("Authentication token %s is invalid UUID.", token)
+		message := fmt.Sprintf("Authentication token is invalid UUID.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("info", message, "api")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -1074,7 +1071,7 @@ func removeUpdatedContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	internal.WriteLog("info", fmt.Sprintf("Trying to remove updated CID content %s, holded by account %s authenticated with token %s.", cid, account, token), "api")
+	internal.WriteLog("info", fmt.Sprintf("Trying to remove updated CID content %s, holded by account %s.", cid, account), "api")
 
 	// search a key
 	row := db.QueryRow(context.Background(), "select * from co2_storage_api.remove_updated_content($1, $2, $3::uuid);",
@@ -1258,7 +1255,7 @@ func runBacalhauJob(w http.ResponseWriter, r *http.Request) {
 	// check if token is valid uuid
 	uuidToken, uuidErr := uuid.Parse(token)
 	if uuidErr != nil {
-		message := fmt.Sprintf("Authentication token %s is invalid UUID.", token)
+		message := fmt.Sprintf("Authentication token is invalid UUID.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("info", message, "api")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -1274,7 +1271,7 @@ func runBacalhauJob(w http.ResponseWriter, r *http.Request) {
 	// scan response for token and its validity time
 	authenticateErr := authenticateResult.Scan(&authResp.Account, &authResp.Name, &authResp.DefaultDataLicense, &authResp.Authenticated, &authResp.Token, &authResp.Validity)
 	if authenticateErr != nil {
-		message := fmt.Sprintf("Invalid authentication response for token %s.", token)
+		message := fmt.Sprintf("Invalid authentication response.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("error", message, "api")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -1282,11 +1279,11 @@ func runBacalhauJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	internal.WriteLog("info", fmt.Sprintf("Token %s for user %s is authenticated? %t.", authResp.Token, authResp.Account.String, authResp.Authenticated), "api")
+	internal.WriteLog("info", fmt.Sprintf("User %s is authenticated? %t.", authResp.Account.String, authResp.Authenticated), "api")
 
 	// Send error response if not authenticated
 	if !authResp.Authenticated {
-		message := fmt.Sprintf("Invalid authentication token %s.", token)
+		message := fmt.Sprintf("Invalid authentication token.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("info", message, "api")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -1715,7 +1712,7 @@ func bacalhauJobStatus(w http.ResponseWriter, r *http.Request) {
 	// check if token is valid uuid
 	uuidToken, uuidErr := uuid.Parse(token)
 	if uuidErr != nil {
-		message := fmt.Sprintf("Authentication token %s is invalid UUID.", token)
+		message := fmt.Sprintf("Authentication token is invalid UUID.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("info", message, "api")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -1746,7 +1743,7 @@ func bacalhauJobStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	internal.WriteLog("info", fmt.Sprintf("Trying to obtain status of the Bacalhau job %s run by account %s authenticated with token %s.", job, account, token), "api")
+	internal.WriteLog("info", fmt.Sprintf("Trying to obtain status of the Bacalhau job %s run by account %s.", job, account), "api")
 
 	// search a key
 	row := db.QueryRow(context.Background(), "select * from co2_storage_api.job_status($1, $2::uuid, $3::uuid);",
@@ -1843,7 +1840,7 @@ func addCborDag(w http.ResponseWriter, r *http.Request) {
 	// check if token is valid uuid
 	uuidToken, uuidErr := uuid.Parse(token)
 	if uuidErr != nil {
-		message := fmt.Sprintf("Authentication token %s is invalid UUID.", token)
+		message := fmt.Sprintf("Authentication token is invalid UUID.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("error", message, "api")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -1859,7 +1856,7 @@ func addCborDag(w http.ResponseWriter, r *http.Request) {
 	// scan response for token and its validity time
 	authenticateErr := authenticateResult.Scan(&authResp.Account, &authResp.Name, &authResp.DefaultDataLicense, &authResp.Authenticated, &authResp.Token, &authResp.Validity)
 	if authenticateErr != nil {
-		message := fmt.Sprintf("Invalid authentication response for token %s.", token)
+		message := fmt.Sprintf("Invalid authentication response.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("error", message, "api")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -1867,11 +1864,11 @@ func addCborDag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	internal.WriteLog("info", fmt.Sprintf("Token %s for user %s is authenticated? %t.", authResp.Token, authResp.Account.String, authResp.Authenticated), "api")
+	internal.WriteLog("info", fmt.Sprintf("User %s is authenticated? %t.", authResp.Account.String, authResp.Authenticated), "api")
 
 	// Send error response if not authenticated
 	if !authResp.Authenticated {
-		message := fmt.Sprintf("Invalid authentication token %s.", token)
+		message := fmt.Sprintf("Invalid authentication token.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("error", message, "api")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -1976,7 +1973,7 @@ func addFile(w http.ResponseWriter, r *http.Request) {
 	// check if token is valid uuid
 	uuidToken, uuidErr := uuid.Parse(token)
 	if uuidErr != nil {
-		message := fmt.Sprintf("Authentication token %s is invalid UUID.", token)
+		message := fmt.Sprintf("Authentication token is invalid UUID.")
 		internal.WriteLog("error", message, "api")
 		wsc.sendStatus(401, message, "", 0, "")
 		return
@@ -1990,17 +1987,17 @@ func addFile(w http.ResponseWriter, r *http.Request) {
 	// scan response for token and its validity time
 	authenticateErr := authenticateResult.Scan(&authResp.Account, &authResp.Name, &authResp.DefaultDataLicense, &authResp.Authenticated, &authResp.Token, &authResp.Validity)
 	if authenticateErr != nil {
-		message := fmt.Sprintf("Invalid authentication response for token %s.", token)
+		message := fmt.Sprintf("Invalid authentication response.")
 		internal.WriteLog("error", message, "api")
 		wsc.sendStatus(401, message, "", 0, "")
 		return
 	}
 
-	internal.WriteLog("info", fmt.Sprintf("Token %s for user %s is authenticated? %t.", authResp.Token, authResp.Account.String, authResp.Authenticated), "api")
+	internal.WriteLog("info", fmt.Sprintf("User %s is authenticated? %t.", authResp.Account.String, authResp.Authenticated), "api")
 
 	// Send error response if not authenticated
 	if !authResp.Authenticated {
-		message := fmt.Sprintf("Invalid authentication token %s.", token)
+		message := fmt.Sprintf("Invalid authentication token.")
 		internal.WriteLog("error", message, "api")
 		wsc.sendStatus(401, message, "", 0, "")
 		return
@@ -2322,7 +2319,7 @@ func accountDataSize(w http.ResponseWriter, r *http.Request) {
 	// check if token is valid uuid
 	uuidToken, uuidErr := uuid.Parse(token)
 	if uuidErr != nil {
-		message := fmt.Sprintf("Authentication token %s is invalid UUID.", token)
+		message := fmt.Sprintf("Authentication token is invalid UUID.")
 		jsonMessage := fmt.Sprintf("{\"message\":\"%s\"}", message)
 		internal.WriteLog("info", message, "api")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -2341,7 +2338,7 @@ func accountDataSize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	internal.WriteLog("info", fmt.Sprintf("Trying to calculate assets size in for the account %s authenticated with token %s.", account, token), "api")
+	internal.WriteLog("info", fmt.Sprintf("Trying to calculate assets size in for the account %s.", account), "api")
 
 	// search a key
 	row := db.QueryRow(context.Background(), "select * from co2_storage_scraper.account_content_size($1, $2::uuid);",
