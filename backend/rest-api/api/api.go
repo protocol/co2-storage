@@ -1677,8 +1677,6 @@ func _runCliBacalhauJob(job string, parameters string, inputs string, container 
 
 	jobUuidChan <- outStr
 
-	var outStrL string
-	var errStrL string
 	checkJobStatusEvery, checkJobStatusEveryErr := strconv.Atoi(config["check_job_status_every"])
 	if checkJobStatusEveryErr != nil {
 		checkJobStatusEvery = 5
@@ -1689,74 +1687,16 @@ func _runCliBacalhauJob(job string, parameters string, inputs string, container 
 	if maxLapsErr != nil {
 		maxLaps = 17280 // one day if we check every 5 sec
 	}
-	laps := 0
 
-	for outStrL == "" && errStrL == "" && laps < maxLaps {
-		time.Sleep(sleepTime)
+	// state and CIDs come from the same describe call; a non-terminal state
+	// after maxLaps checks is recorded as a timeout, never as a success
+	state, cids, pollErr := pollBacalhauJob(outStr, maxLaps, sleepTime, describeBacalhauJob)
+	outStrL, jobMessage, pin := jobOutcome(state, cids, pollErr, maxLaps)
+	internal.WriteLog("info", fmt.Sprintf("state: %s, cid: %s, message: %s", state, outStrL, jobMessage), "bacalhau-cli-wrapper")
 
-		var state string
-		state, _, errStrL, err = describeBacalhauJob(outStr)
-		if err != nil || errStrL != "" {
-			// job ended
-			jobEndedResult := db.QueryRow(context.Background(), "select * from co2_storage_api.job_ended($1, $2::uuid, $3);",
-				account, token, id)
-
-			var jobEndedResp JobEndedResp
-			if jobEndedRespErr := jobEndedResult.Scan(&jobEndedResp.Id, &jobEndedResp.Ended); jobEndedRespErr != nil {
-				message := fmt.Sprintf("Error occured whilst adding info about ended job. (%s)", jobEndedRespErr.Error())
-				internal.WriteLog("error", message, "api")
-			}
-			return
-		}
-		outStrL = state
-		internal.WriteLog("info", fmt.Sprintf("out: %s, err: %s", outStrL, errStrL), "bacalhau-cli-wrapper")
-
-		if outStrL == "Error" || outStrL == "Cancelled" {
-			// write "Error" into job cid field
-			jobCidResult := db.QueryRow(context.Background(), "select * from co2_storage_api.job_cid($1, $2::uuid, $3, $4, $5);",
-				account, token, id, "Error", outStrL)
-
-			var jobCidResp JobUuidCidResp
-			if jobCidRespErr := jobCidResult.Scan(&jobCidResp.Id, &jobCidResp.Success); jobCidRespErr != nil {
-				message := fmt.Sprintf("Error occured whilst adding info about job CID. (%s)", jobCidRespErr.Error())
-				internal.WriteLog("error", message, "api")
-			}
-
-			// job ended
-			jobEndedResult := db.QueryRow(context.Background(), "select * from co2_storage_api.job_ended($1, $2::uuid, $3);",
-				account, token, id)
-
-			var jobEndedResp JobEndedResp
-			if jobEndedRespErr := jobEndedResult.Scan(&jobEndedResp.Id, &jobEndedResp.Ended); jobEndedRespErr != nil {
-				message := fmt.Sprintf("Error occured whilst adding info about ended job. (%s)", jobEndedRespErr.Error())
-				internal.WriteLog("error", message, "api")
-			}
-			return
-		}
-
-		laps++
-	}
-
-	var cids []string
-	_, cids, errStrL, err = describeBacalhauJob(outStr)
-	if err != nil || errStrL != "" {
-		// job ended
-		jobEndedResult := db.QueryRow(context.Background(), "select * from co2_storage_api.job_ended($1, $2::uuid, $3);",
-			account, token, id)
-
-		var jobEndedResp JobEndedResp
-		if jobEndedRespErr := jobEndedResult.Scan(&jobEndedResp.Id, &jobEndedResp.Ended); jobEndedRespErr != nil {
-			message := fmt.Sprintf("Error occured whilst adding info about ended job. (%s)", jobEndedRespErr.Error())
-			internal.WriteLog("error", message, "api")
-		}
-		return
-	}
-	outStrL = strings.Join(cids, "\n")
-	internal.WriteLog("info", fmt.Sprintf("out: %s, err: %s", outStrL, errStrL), "bacalhau-cli-wrapper")
-
-	// job cid
+	// job cid, or "Error" plus a message (clients treat both as terminal)
 	jobCidResult := db.QueryRow(context.Background(), "select * from co2_storage_api.job_cid($1, $2::uuid, $3, $4, $5);",
-		account, token, id, outStrL, "")
+		account, token, id, outStrL, jobMessage)
 
 	var jobCidResp JobUuidCidResp
 	if jobCidRespErr := jobCidResult.Scan(&jobCidResp.Id, &jobCidResp.Success); jobCidRespErr != nil {
@@ -1764,7 +1704,7 @@ func _runCliBacalhauJob(job string, parameters string, inputs string, container 
 		internal.WriteLog("error", message, "api")
 	}
 
-	// job ended
+	// job ended (the API stopped tracking the job; the message above says why)
 	jobEndedResult := db.QueryRow(context.Background(), "select * from co2_storage_api.job_ended($1, $2::uuid, $3);",
 		account, token, id)
 
@@ -1772,6 +1712,11 @@ func _runCliBacalhauJob(job string, parameters string, inputs string, container 
 	if jobEndedRespErr := jobEndedResult.Scan(&jobEndedResp.Id, &jobEndedResp.Ended); jobEndedRespErr != nil {
 		message := fmt.Sprintf("Error occured whilst adding info about ended job. (%s)", jobEndedRespErr.Error())
 		internal.WriteLog("error", message, "api")
+	}
+
+	// only a published result is pinned
+	if !pin {
+		return
 	}
 
 	// try to add pin to a pinning queue

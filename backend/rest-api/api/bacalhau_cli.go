@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multiaddr"
@@ -281,4 +282,44 @@ func describeBacalhauJob(id string) (string, []string, string, error) {
 	}
 	state, cids, err := parseBacalhauDescribe(stdoutBuf.Bytes())
 	return state, cids, stderrBuf.String(), err
+}
+
+// pollBacalhauJob calls describe up to maxLaps times, sleeping every before
+// each call, and stops at the first terminal state. State and CIDs always come
+// from the same call; the state is "" when maxLaps checks never saw a terminal
+// state. A describe error or any stderr output is returned as an error.
+func pollBacalhauJob(id string, maxLaps int, every time.Duration,
+	describe func(string) (string, []string, string, error)) (string, []string, error) {
+	for i := 0; i < maxLaps; i++ {
+		time.Sleep(every)
+		state, cids, stderr, err := describe(id)
+		if err != nil {
+			return "", nil, err
+		}
+		if stderr != "" {
+			return "", nil, errors.New(stderr)
+		}
+		if state != "" {
+			return state, cids, nil
+		}
+	}
+	return "", nil, nil
+}
+
+// jobOutcome maps a poll result to what is stored for the job: the job_cid
+// value (a joined CID list on success, otherwise "Error"), its message, and
+// whether the result should be queued for pinning. The poll error text is not
+// stored, so CLI stderr never reaches the database.
+func jobOutcome(state string, cids []string, pollErr error, maxLaps int) (cid, message string, pin bool) {
+	switch {
+	case pollErr != nil:
+		return "Error", "status check failed", false
+	case state == "Completed" && len(cids) > 0:
+		return strings.Join(cids, "\n"), "", true
+	case state == "Completed":
+		return "Error", "completed without a published result CID", false
+	case state == "":
+		return "Error", fmt.Sprintf("timed out after %d status checks; job not finished", maxLaps), false
+	}
+	return "Error", state, false
 }

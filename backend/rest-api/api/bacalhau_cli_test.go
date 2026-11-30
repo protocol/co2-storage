@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -224,5 +225,58 @@ func TestParseBacalhauDescribe(t *testing.T) {
 	}
 	if _, _, err := parseBacalhauDescribe([]byte("State: [")); err == nil {
 		t.Fatal("malformed YAML accepted; want error")
+	}
+}
+
+// fakeDescribe replays synthetic describe YAML through parseBacalhauDescribe.
+func fakeDescribe(calls *int, outs ...string) func(string) (string, []string, string, error) {
+	return func(string) (string, []string, string, error) {
+		o := outs[len(outs)-1]
+		if *calls < len(outs) {
+			o = outs[*calls]
+		}
+		*calls++
+		state, cids, err := parseBacalhauDescribe([]byte(o))
+		return state, cids, "", err
+	}
+}
+
+func TestPollBacalhauJobOutcomes(t *testing.T) {
+	running := "State:\n  State: InProgress\n"
+	done := "State:\n  State: Completed\n  Executions:\n  - PublishedResults:\n      CID: QmOne\n  - PublishedResults:\n      CID: QmTwo\n"
+	cases := []struct {
+		name    string
+		outs    []string
+		calls   int
+		cid     string
+		message string
+		pin     bool
+	}{
+		{"last poll still running", []string{running}, 3, "Error", "timed out after 3 status checks; job not finished", false},
+		{"completed on poll 2", []string{running, done}, 2, "QmOne\nQmTwo", "", true},
+		{"completed without CID", []string{"State:\n  State: Completed\n"}, 1, "Error", "completed without a published result CID", false},
+		{"error", []string{"State:\n  State: Error\n"}, 1, "Error", "Error", false},
+		{"cancelled", []string{"State:\n  State: Cancelled\n"}, 1, "Error", "Cancelled", false},
+	}
+	for _, c := range cases {
+		n := 0
+		state, cids, err := pollBacalhauJob("id", 3, 0, fakeDescribe(&n, c.outs...))
+		cid, msg, pin := jobOutcome(state, cids, err, 3)
+		if n != c.calls || cid != c.cid || msg != c.message || pin != c.pin {
+			t.Errorf("%s: calls=%d cid=%q msg=%q pin=%v; want %d %q %q %v", c.name, n, cid, msg, pin, c.calls, c.cid, c.message, c.pin)
+		}
+	}
+}
+
+func TestPollBacalhauJobDescribeFailure(t *testing.T) {
+	for name, d := range map[string]func(string) (string, []string, string, error){
+		"error":  func(string) (string, []string, string, error) { return "", nil, "", errors.New("boom") },
+		"stderr": func(string) (string, []string, string, error) { return "Completed", []string{"Qm"}, "warn", nil },
+	} {
+		state, cids, err := pollBacalhauJob("id", 3, 0, d)
+		cid, msg, pin := jobOutcome(state, cids, err, 3)
+		if err == nil || cid != "Error" || msg != "status check failed" || pin {
+			t.Errorf("%s: err=%v cid=%q msg=%q pin=%v", name, err, cid, msg, pin)
+		}
 	}
 }
