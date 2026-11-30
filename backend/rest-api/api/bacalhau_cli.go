@@ -113,7 +113,8 @@ func validateCID(what, s string) error {
 
 // validateInputs checks the inputs of a job: for job types whose name
 // contains "url" every input must be an http/https URL with a host and no
-// comma or whitespace; for all other types every input must parse as a CID.
+// comma or whitespace; for all other types every input must parse as a CID,
+// optionally written as ipfs://<cid> (the argv keeps the entry as given).
 // An empty list is valid.
 func validateInputs(job string, inputs []string) error {
 	for _, in := range inputs {
@@ -123,7 +124,7 @@ func validateInputs(job string, inputs []string) error {
 				strings.ContainsAny(in, ", \t\r\n") {
 				return errors.New("inputs: not a valid http/https URL")
 			}
-		} else if err := validateCID("inputs entry", in); err != nil {
+		} else if err := validateCID("inputs entry", strings.TrimPrefix(in, "ipfs://")); err != nil {
 			return err
 		}
 	}
@@ -189,6 +190,16 @@ func parseRunOptions(parameters string) ([]string, error) {
 // single-input rule enforced here. Unknown job types (including "url-data",
 // which has no bacalhau command), invalid image or CID, bad options and
 // unbalanced quotes return an error.
+//
+// CLI compatibility, from reading the upstream source at release tags (not
+// run against a node): the Docker --inputs and --input-urls flags exist up
+// to v0.3.25 (v0.3.26 replaced them with --input), and from v0.3.24 on,
+// describe reports State.Executions, which parseBacalhauDescribe reads.
+// wasm run has no -i flag up to v0.3.25; from v0.3.26, -i takes a storage
+// spec, and the v1.1.0 parser accepts ipfs://<cid>:/inputs but not a bare
+// CID. We found --cpu/--memory/--gpu on wasm run only from v1.1.0. No
+// release we read accepts both the Docker and the WASM input forms, so the
+// node's version decides which path works.
 func bacalhauRunArgs(job, parameters, inputs, container, commands, swarm string) ([]string, error) {
 	opts, err := parseRunOptions(parameters)
 	if err != nil {

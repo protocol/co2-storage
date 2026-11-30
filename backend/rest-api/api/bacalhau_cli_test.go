@@ -71,6 +71,12 @@ func TestBacalhauRunArgsNormalWasmJob(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q, %v; want %q", got, err, want)
 	}
+	got, err = bacalhauRunArgs("bacalhau wasm", "", "ipfs://"+testCID2, testCID, "", "s")
+	want = []string{"wasm", "run", "--id-only", "--wait=false", "--ipfs-swarm-addrs=s",
+		"-i=ipfs://" + testCID2 + ":/inputs", testCID, "--"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("ipfs:// input: got %q, %v; want %q", got, err, want)
+	}
 	got, err = bacalhauRunArgs("bacalhau wasm", "", "", testCID, "", "s")
 	want = []string{"wasm", "run", "--id-only", "--wait=false", "--ipfs-swarm-addrs=s", testCID, "--"}
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -133,7 +139,7 @@ func TestValidateInputsAndSwarmRejectMalformed(t *testing.T) {
 			t.Errorf("url input %q accepted; want error", in)
 		}
 	}
-	for _, in := range []string{"not-a-cid", "", testCID + ";id", "../x"} {
+	for _, in := range []string{"not-a-cid", "", testCID + ";id", "../x", "ipfs://not-a-cid", "ipfs://"} {
 		if validateInputs("custom-docker-job-with-cid-inputs", []string{in}) == nil {
 			t.Errorf("cid input %q accepted; want error", in)
 		}
@@ -148,6 +154,7 @@ func TestValidateInputsAndSwarmRejectMalformed(t *testing.T) {
 	}
 	if validateInputs("custom-docker-job-with-url-inputs", []string{"https://example.com/a?b=c"}) != nil ||
 		validateInputs("custom-docker-job-with-cid-inputs", []string{testCID}) != nil ||
+		validateInputs("bacalhau wasm", []string{"ipfs://" + testCID}) != nil ||
 		validateInputs("custom-docker-job-without-inputs", nil) != nil ||
 		validateSwarm([]string{testSwm}) != nil || validateSwarm(nil) != nil {
 		t.Error("valid inputs or swarm rejected")
