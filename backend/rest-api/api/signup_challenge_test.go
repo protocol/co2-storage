@@ -320,17 +320,12 @@ func TestChallengeMessageRoundTrip(t *testing.T) {
 	}
 }
 
-func TestVerifierErrorRedactsRPCProvider(t *testing.T) {
+func TestVerifierErrorIsStableCategory(t *testing.T) {
 	old := rpcProvider
-	rpcProvider = "https://rpc.example.com/v1/secret-key"
-	defer func() { rpcProvider = old }()
-	got := redactRPC(errors.New("dial " + rpcProvider + ": refused"))
-	if strings.Contains(got, "secret-key") || !strings.Contains(got, "<rpc-provider>") {
-		t.Fatalf("not redacted: %s", got)
-	}
-	// real code path: unreachable provider must not leak the URL
 	rpcProvider = "http://127.0.0.1:1/v1/secret-key"
-	if _, err := contractSignatureVerifier(common.Address{}, "m", 27, [32]byte{}, [32]byte{}); err == nil || strings.Contains(err.Error(), "secret-key") {
-		t.Fatalf("verifier error leaks provider: %v", err)
+	defer func() { rpcProvider = old }()
+	// real code path: unreachable provider must yield only the stable category
+	if _, err := contractSignatureVerifier(common.Address{}, "m", 27, [32]byte{}, [32]byte{}); err != errVerifierUnavailable {
+		t.Fatalf("verifier error is not the stable category: %v", err)
 	}
 }

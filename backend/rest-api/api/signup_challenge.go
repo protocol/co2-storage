@@ -111,35 +111,38 @@ func (pgSignupStore) consumeChallenge(ctx context.Context, account, action, nonc
 // signatureVerifier checks that v, r, s sign message for account.
 type signatureVerifier func(account common.Address, message string, v uint8, r, s [32]byte) (bool, error)
 
-// redactRPC removes the RPC provider URL (which can carry an API key) from an
-// error text.
-func redactRPC(err error) string {
-	text := err.Error()
-	if rpcProvider != "" {
-		text = strings.ReplaceAll(text, rpcProvider, "<rpc-provider>")
-	}
-	return text
+// errVerifierUnavailable is the only error contractSignatureVerifier returns.
+// Upstream RPC errors can echo the provider URL or response bodies (including
+// signing data), so their text is never kept, logged or returned.
+var errVerifierUnavailable = errors.New("verifier_unavailable")
+
+// validAccount reports whether s is a 0x-prefixed 40-hex-digit address, in any
+// case or checksum form, other than the zero address. The zero address is
+// refused because a failed signature recovery can yield it. Both endpoints
+// validate accounts through this function.
+func validAccount(s string) bool {
+	return accountRe.MatchString(s) && common.HexToAddress(s) != (common.Address{})
 }
 
 // contractSignatureVerifier verifies the signature with the on-chain
-// verifySignature contract. Errors never contain the RPC provider URL.
+// verifySignature contract. Any failure returns errVerifierUnavailable.
 func contractSignatureVerifier(account common.Address, message string, v uint8, r, s [32]byte) (bool, error) {
 	w3, err := web3.NewWeb3(rpcProvider)
 	if err != nil {
-		return false, errors.New(redactRPC(err))
+		return false, errVerifierUnavailable
 	}
 	w3.Eth.SetChainId(1)
 	contract, err := w3.Eth.NewContract(config["verifying_message_signature_contract_abi"], config["verifying_message_signature_contract_address"])
 	if err != nil {
-		return false, errors.New(redactRPC(err))
+		return false, errVerifierUnavailable
 	}
 	out, err := contract.Call("verifySignature", account, message, v, r, s)
 	if err != nil {
-		return false, errors.New(redactRPC(err))
+		return false, errVerifierUnavailable
 	}
 	ok, isBool := out.(bool)
 	if !isBool {
-		return false, errors.New("verifying response is not a boolean")
+		return false, errVerifierUnavailable
 	}
 	return ok, nil
 }
@@ -172,7 +175,7 @@ func (h signupHandler) challenge(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "Request body is not valid JSON.")
 		return
 	}
-	if !accountRe.MatchString(req.Account) {
+	if !validAccount(req.Account) {
 		writeJSONError(w, http.StatusBadRequest, "Account is not a valid address.")
 		return
 	}
@@ -189,7 +192,7 @@ func (h signupHandler) challenge(w http.ResponseWriter, r *http.Request) {
 	}
 	expires, err := h.store.createChallenge(r.Context(), account, req.Action, nonce, signupChallengeTTL)
 	if err != nil {
-		writeLog("error", fmt.Sprintf("Cannot store signup challenge for %s. (%s)", account, err.Error()), "api")
+		writeLog("error", fmt.Sprintf("Cannot store signup challenge for %s. (category=store_error)", account), "api")
 		writeJSONError(w, http.StatusInternalServerError, "Cannot create the signup challenge.")
 		return
 	}
@@ -226,6 +229,10 @@ func (h signupHandler) signup(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "Message is not a signup challenge message.")
 		return
 	}
+	if !validAccount(msgAccount) {
+		writeJSONError(w, http.StatusBadRequest, "Account is not a valid address.")
+		return
+	}
 	if !strings.EqualFold(msgAccount, req.Account) {
 		writeJSONError(w, http.StatusBadRequest, "Message names a different account.")
 		return
@@ -251,7 +258,7 @@ func (h signupHandler) signup(w http.ResponseWriter, r *http.Request) {
 
 	verified, err := h.verify(common.HexToAddress(req.Account), req.Message, uint8(req.V), r32, s32)
 	if err != nil {
-		writeLog("error", fmt.Sprintf("Signature verification unavailable for %s. (%s)", account, redactRPC(err)), "api")
+		writeLog("error", fmt.Sprintf("Signature verification unavailable for %s. (category=verifier_unavailable)", account), "api")
 		writeJSONError(w, http.StatusInternalServerError, "Signature verification is unavailable.")
 		return
 	}
