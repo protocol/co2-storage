@@ -179,9 +179,15 @@ export class FGStorage {
 			})
 		this.selectedAddress = authResponse.result		
 
+		// the API issues a short-lived single-use challenge bound to the account and the action
+		const action = issueNewToken == true ? 'refresh' : 'issue'
 		let signedTokenRequest
 		try {
-			signedTokenRequest = (await this.signMessage(`Filecoin Green token request made on ${(new Date()).toISOString()}`)).result
+			const challenge = (await this.fgHelpers.signupChallenge(this.fgApiHost, this.selectedAddress, action)).result.data
+			const expectedMessage = `Filecoin Green token request\nAccount: ${this.selectedAddress.toLowerCase()}\nAction: ${action}\nNonce: ${challenge.nonce}`
+			if(typeof challenge.message !== 'string' || challenge.message.toLowerCase() !== expectedMessage.toLowerCase())
+				throw new Error('Unexpected signup challenge message')
+			signedTokenRequest = (await this.signMessage(challenge.message)).result
 		} catch (error) {
 			return new Promise((resolve, reject) => {
 				reject({
@@ -193,7 +199,7 @@ export class FGStorage {
 
 		let result
 		try {
-			result = (await this.fgHelpers.signup(this.fgApiHost, signedTokenRequest, (issueNewToken == true))).result
+			result = (await this.fgHelpers.signup(this.fgApiHost, signedTokenRequest, action === 'refresh')).result
 			this.fgApiToken = result.data.token
 		} catch (error) {
 			return new Promise((resolve, reject) => {
