@@ -84,9 +84,8 @@ CREATE OR REPLACE FUNCTION co2_storage_api.search_functions(IN the_search_phrase
 		ELSEIF (the_limit > 100) THEN
 			the_limit = 100;
 		END IF;
-		IF (the_sort_dir IS NULL) THEN
-			the_sort_dir = 'DESC';
-		END IF;
+		-- Map to a fixed keyword so no caller text reaches format() below.
+		the_sort_dir = CASE WHEN UPPER(BTRIM(the_sort_dir)) = 'ASC' THEN 'ASC' ELSE 'DESC' END;
 		IF (the_sort_by IS NULL) THEN
 			the_sort_by = 'id';
 		END IF;

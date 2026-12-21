@@ -53,9 +53,8 @@ CREATE OR REPLACE FUNCTION co2_storage_scraper.search_contents(IN the_search_phr
 		ELSEIF (the_limit > 100) THEN
 			the_limit = 100;
 		END IF;
-		IF (the_sort_dir IS NULL) THEN
-			the_sort_dir = 'ASC';
-		END IF;
+		-- Map to a fixed keyword so no caller text reaches format() below.
+		the_sort_dir = CASE WHEN UPPER(BTRIM(the_sort_dir)) = 'DESC' THEN 'DESC' ELSE 'ASC' END;
 		IF (the_sort_by IS NULL) THEN
 			the_sort_by = 'timestamp';
 		END IF;

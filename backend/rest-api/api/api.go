@@ -808,6 +808,20 @@ func removeEstuaryKey(w http.ResponseWriter, r *http.Request) {
 	w.Write(respJson)
 }
 
+// sortDirection allowlists the sort_dir query parameter of the search
+// endpoints. It returns "ASC" or "DESC" for a case-insensitive match (ignoring
+// surrounding whitespace) and "" for anything else, so internal.SqlNullableString
+// sends NULL and the SQL search function applies its own default direction.
+// This keeps caller text out of the dynamic ORDER BY clause even on a database
+// that still runs an older definition of the search functions.
+func sortDirection(sortDir string) string {
+	switch dir := strings.ToUpper(strings.TrimSpace(sortDir)); dir {
+	case "ASC", "DESC":
+		return dir
+	}
+	return ""
+}
+
 func search(w http.ResponseWriter, r *http.Request) {
 	// declare response type
 	type Resp struct {
@@ -883,7 +897,7 @@ func search(w http.ResponseWriter, r *http.Request) {
 	offset := queryParams.Get("offset")
 	limit := queryParams.Get("limit")
 	sortBy := queryParams.Get("sort_by")
-	sortDir := queryParams.Get("sort_dir")
+	sortDir := sortDirection(queryParams.Get("sort_dir"))
 	or := queryParams.Get("or")
 
 	// search through scraped content
@@ -2312,7 +2326,7 @@ func searchFunctions(w http.ResponseWriter, r *http.Request) {
 	offset := queryParams.Get("offset")
 	limit := queryParams.Get("limit")
 	sortBy := queryParams.Get("sort_by")
-	sortDir := queryParams.Get("sort_dir")
+	sortDir := sortDirection(queryParams.Get("sort_dir"))
 
 	inputTypesSplit := strings.Split(inputTypes, ",")
 	for i := range inputTypesSplit {
@@ -2446,7 +2460,7 @@ func searchPipelines(w http.ResponseWriter, r *http.Request) {
 	offset := queryParams.Get("offset")
 	limit := queryParams.Get("limit")
 	sortBy := queryParams.Get("sort_by")
-	sortDir := queryParams.Get("sort_dir")
+	sortDir := sortDirection(queryParams.Get("sort_dir"))
 
 	// search through scraped content
 	rows, rowsErr := db.Query(context.Background(), "select * from co2_storage_api.search_pipelines($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::timestamptz, $10, $11, $12, $13);",
