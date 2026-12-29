@@ -1,6 +1,6 @@
 module github.com/adgsm/co2-storage-rest-api
 
-go 1.19
+go 1.22
 
 require (
 	github.com/chenzhijie/go-web3 v0.0.0-20230207023847-2f8f24b124a4
@@ -24,7 +24,7 @@ require (
 )
 
 require (
-	github.com/andybalholm/brotli v1.0.4 // indirect
+	github.com/andybalholm/brotli v1.2.7 // indirect
 	github.com/btcsuite/btcd/btcec/v2 v2.2.0 // indirect
 	github.com/btcsuite/btcd/chaincfg/chainhash v1.0.2 // indirect
 	github.com/crackcomm/go-gitignore v0.0.0-20170627025303-887ab5e44cc3 // indirect
