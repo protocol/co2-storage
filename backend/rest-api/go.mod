@@ -1,6 +1,6 @@
 module github.com/adgsm/co2-storage-rest-api
 
-go 1.19
+go 1.25
 
 require (
 	github.com/chenzhijie/go-web3 v0.0.0-20230207023847-2f8f24b124a4
@@ -62,7 +62,7 @@ require (
 	github.com/jackc/pgtype v1.14.0 // indirect
 	github.com/jackc/puddle v1.3.0 // indirect
 	github.com/jbenet/goprocess v0.1.4 // indirect
-	github.com/klauspost/compress v1.15.15 // indirect
+	github.com/klauspost/compress v1.20.2 // indirect
 	github.com/klauspost/cpuid/v2 v2.2.3 // indirect
 	github.com/libp2p/go-buffer-pool v0.1.0 // indirect
 	github.com/libp2p/go-libp2p v0.25.1 // indirect
