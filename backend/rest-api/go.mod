@@ -7,7 +7,7 @@ require (
 	github.com/ethereum/go-ethereum v1.11.4
 	github.com/google/uuid v1.3.0
 	github.com/gorilla/mux v1.8.0
-	github.com/gorilla/websocket v1.5.0
+	github.com/gorilla/websocket v1.5.3
 	github.com/ipfs/go-cid v0.3.2
 	github.com/ipfs/go-ipfs-http-client v0.5.0
 	github.com/ipfs/go-ipld-cbor v0.0.6
