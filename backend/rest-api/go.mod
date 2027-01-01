@@ -1,6 +1,6 @@
 module github.com/adgsm/co2-storage-rest-api
 
-go 1.19
+go 1.25.0
 
 require (
 	github.com/chenzhijie/go-web3 v0.0.0-20230207023847-2f8f24b124a4
@@ -90,7 +90,7 @@ require (
 	go.uber.org/zap v1.24.0 // indirect
 	golang.org/x/crypto v0.6.0 // indirect
 	golang.org/x/sys v0.5.0 // indirect
-	golang.org/x/text v0.7.0 // indirect
+	golang.org/x/text v0.39.0 // indirect
 	golang.org/x/xerrors v0.0.0-20220907171357-04be3eba64a2 // indirect
 	google.golang.org/protobuf v1.28.1 // indirect
 	lukechampine.com/blake3 v1.1.7 // indirect
