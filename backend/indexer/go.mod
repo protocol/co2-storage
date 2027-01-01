@@ -1,6 +1,6 @@
 module github.com/adgsm/co2-storage-indexer
 
-go 1.18
+go 1.25.0
 
 require (
 	github.com/ipfs/go-ipfs-api v0.3.0
@@ -46,7 +46,7 @@ require (
 	github.com/whyrusleeping/tar-utils v0.0.0-20180509141711-8c6c8ba81d5c // indirect
 	golang.org/x/crypto v0.4.0 // indirect
 	golang.org/x/sys v0.3.0 // indirect
-	golang.org/x/text v0.5.0 // indirect
+	golang.org/x/text v0.39.0 // indirect
 	google.golang.org/protobuf v1.28.1 // indirect
 	lukechampine.com/blake3 v1.1.7 // indirect
 )
